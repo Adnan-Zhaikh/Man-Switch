@@ -56,7 +56,7 @@ main{padding:24px 22px;max-width:660px;width:100%}
 .top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 .mbrand{display:none;font-family:var(--serif);font-size:20px;color:var(--ac)}
 #userBadge{font-size:13px;color:var(--mu)}
-#logoutBtn,#themeBtn,#emailBtn,#notifyBtn,#notifyTest,#adminLink,#todoLink{background:none;border:1px solid var(--ln);color:var(--mu);border-radius:18px;padding:5px 13px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none}
+#logoutBtn,#themeBtn,#emailBtn,#notifyBtn,#notifyTest,#adminLink,#todoLink,#vaultLockBtn,#vaultChangeBtn,#vaultRecoveryBtn{background:none;border:1px solid var(--ln);color:var(--mu);border-radius:18px;padding:5px 13px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none}
 #notifyBtn:disabled{opacity:.6;cursor:default}
 #notifyBtn.on{color:var(--ac);border-color:var(--ac)}
 #notifyHint{margin:10px 0 0;font-size:13px;color:var(--ac);display:none}
@@ -92,6 +92,13 @@ textarea:focus{outline:none}
 .modal-content h2{font-family:var(--serif);font-size:28px;margin:0 0 16px;color:var(--ac)}
 .modal-content textarea{margin-bottom:12px}
 .modal-content select{width:100%;border:1px solid var(--ln);border-radius:8px;background:var(--bg);color:var(--tx);padding:8px 12px;font:inherit;margin-bottom:12px}
+.vtext{font-size:14px;color:var(--mu);margin:0 0 10px;line-height:1.45}
+.vtext b{color:var(--tx)}
+.vkey{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:15px;letter-spacing:.04em;word-break:break-all;background:var(--bg);border:1px solid var(--ln);border-radius:10px;padding:12px;margin:8px 0;color:var(--tx);user-select:all}
+.vrow{display:flex;gap:8px;margin-bottom:12px}
+.vcheck{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--tx);margin:6px 0}
+.vlink{background:none;border:0;color:var(--ac);font:inherit;font-size:13px;cursor:pointer;padding:6px 0;text-decoration:underline}
+#encNote{display:none;font-size:13px;color:var(--ac);margin:0 0 10px}
 .modal-actions{display:flex;gap:8px;justify-content:flex-end}
 .modal-btn{background:none;border:1px solid var(--ln);border-radius:10px;color:var(--mu);padding:8px 16px;font:inherit;cursor:pointer}
 .modal-btn:hover{color:var(--ac);border-color:var(--ac)}
@@ -415,6 +422,7 @@ textarea.fi{min-height:84px;resize:none;font-size:16px}
       <div id="postsView">
         <h1 id="title"></h1>
       <p class="sub" id="sub"></p>
+      <p id="encNote" role="status"></p>
 
       <section class="composer">
         <textarea id="note" maxlength="2000"></textarea>
@@ -473,6 +481,11 @@ textarea.fi{min-height:84px;resize:none;font-size:16px}
         </div>
         <p id="notifyHint" role="status"></p>
         <div class="group">
+          <div class="line"><span class="what">Journal encryption<small id="vaultStatus">Checking...</small></span><button id="vaultLockBtn" type="button" disabled>Lock</button></div>
+          <div class="line"><span class="what">Passphrase<small>Change the passphrase that unlocks your journal</small></span><button id="vaultChangeBtn" type="button">Change</button></div>
+          <div class="line"><span class="what">Recovery key<small>Make a new one, for example if you lost the old one</small></span><button id="vaultRecoveryBtn" type="button">New key</button></div>
+        </div>
+        <div class="group">
           <div class="line"><span class="what">To-do list<small>Daily tasks, reminders and stats</small></span><a id="todoLink" href="/todo">Open</a></div>
           <div class="line hidden" id="adminLine"><span class="what">Admin<small>Accounts and system status</small></span><a id="adminLink" href="/admin">Open</a></div>
         </div>
@@ -504,6 +517,18 @@ textarea.fi{min-height:84px;resize:none;font-size:16px}
       <button class="modal-btn save" id="editSave" type="button">Save</button>
     </div>
   </div>
+</div>
+
+<div id="vaultModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="vTitle">
+  <form id="vForm" class="modal-content" autocomplete="off">
+    <h2 id="vTitle"></h2>
+    <div id="vBody"></div>
+    <div id="vMsg" role="status" style="font-size:13px;color:var(--ac);min-height:18px;margin:8px 0 12px"></div>
+    <div class="modal-actions">
+      <button class="modal-btn" id="vCancel" type="button">Cancel</button>
+      <button class="modal-btn save" id="vSubmit" type="submit">Continue</button>
+    </div>
+  </form>
 </div>
 
 <div id="eventModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="evTitleHead">
@@ -575,6 +600,7 @@ textarea.fi{min-height:84px;resize:none;font-size:16px}
   </div>
 </div>
 
+<script src="/vault.js"></script>
 <script>
 const TAGS={
   journal:{label:"Journal",plural:"Journal",ph:"What's on your mind today?",hint:""},
@@ -605,7 +631,7 @@ setTheme(saved);
 $("themeBtn").onclick=()=>setTheme(root.dataset.theme==="dark"?"light":"dark");
 
 function showAuth(){
-  closeEditModal();
+  closeEditModal();closeVaultModal(null);vaultReset();
   habitsReset();checkinReset();calReset();dashReset();
   $("appShell").classList.add("hidden");
   $("authShell").classList.remove("hidden");
@@ -759,6 +785,7 @@ function showPage(p){
   else if(p==="checkin"){loadPulse()}
   else if(p==="dashboard"){loadDashboard()}
   else if(p==="calendar"){loadCalendar()}
+  else if(p==="more"){renderVaultStatus();vaultLoad().then(renderVaultStatus).catch(()=>{})}
 }
 document.querySelectorAll("#nav button").forEach(b=>b.onclick=()=>showPage(b.dataset.page));
 
@@ -783,32 +810,308 @@ $("postTags").onclick=e=>{const b=e.target.closest(".tagbtn");if(!b)return;postT
 $("feedFilter").onclick=e=>{const b=e.target.closest(".tagbtn");if(b)setFilter(b.dataset.tag)};
 const tagPill=c=>TAGS[c]?`<span class="posttag" style="--tc:var(--c-${c})"><i></i>${esc(TAGS[c].label)}</span>`:"";
 
+/* ---- Journal encryption (end to end) ----
+   Entries and photos are encrypted in this browser with a key only you can unwrap; the server
+   stores ciphertext. See static/vault.js. */
+const V={state:"unknown",record:null,key:null};   // state: unknown | none | locked | unlocked
+const FEED_TEXT=new Map();   // entry id -> decrypted text (the edit form reads from here)
+const IMG_CACHE=new Map();   // photo url -> blob: URL of the decrypted image
+const MIGRATE={running:false,skip:new Set()};
+let vModal=null;
+
+function renderVaultStatus(){
+  const s=$("vaultStatus"),b=$("vaultLockBtn");
+  if(V.state==="none"){s.textContent="Not set up yet. Create a passphrase to protect your journal.";b.textContent="Set up"}
+  else if(V.state==="unlocked"){s.textContent="Unlocked on this device. Entries and photos are encrypted before they leave it.";b.textContent="Lock"}
+  else if(V.state==="locked"){s.textContent="Locked. Enter your passphrase to read your journal.";b.textContent="Unlock"}
+  else{s.textContent="Checking...";b.textContent="Lock"}
+  b.disabled=V.state==="unknown";
+}
+function vaultForget(){
+  V.key=null;FEED_TEXT.clear();
+  IMG_CACHE.forEach(u=>URL.revokeObjectURL(u));IMG_CACHE.clear();
+  MSVault.keystore.clear().catch(()=>{});
+}
+function vaultReset(){V.state="unknown";V.record=null;vaultForget();renderVaultStatus()}
+async function vaultLoad(force){
+  if(!force&&V.state!=="unknown")return;
+  const r=await apiFetch("/vault");
+  if(!r.ok)throw new Error("Couldn't check encryption");
+  const j=await r.json();
+  V.record=j.vault||null;
+  if(!j.exists){V.state="none";vaultForget();return}
+  if(!V.key)V.key=await MSVault.keystore.load(currentUser.id).catch(()=>null);
+  V.state=V.key?"unlocked":"locked";
+}
+async function vaultUnlocked(key){
+  V.key=key;V.state="unlocked";
+  await MSVault.keystore.save(currentUser.id,key);
+  renderVaultStatus();
+}
+async function ensureKey(){
+  if(V.key)return V.key;
+  try{await vaultLoad()}catch(e){return null}
+  if(V.key)return V.key;
+  if(V.state==="none")return openVaultModal("setup");
+  if(V.state==="locked")return openVaultModal("unlock");
+  return null;
+}
+async function vaultPut(fields,acct){
+  const r=await apiFetch("/vault",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({...fields,password:acct,expected_version:V.record.version})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Couldn't update your key");
+  V.record=j.vault;
+}
+
+const VFIELD=(id,label,extra="")=>`<label class="fl" for="${id}">${label}</label><input id="${id}" class="fi" type="password" autocomplete="off" ${extra}>`;
+const VACCT=`<label class="fl" for="vfAcct">Account password</label><input id="vfAcct" class="fi" type="password" autocomplete="current-password"><p class="vtext" style="margin-top:6px">Asked so nobody holding only a stolen login can change your key.</p>`;
+const VMODES={
+  setup:{title:"Encrypt your journal",submit:"Create key",cancel:"Not now",body:()=>`<p class="vtext">Your entries and photos are encrypted in this browser before they are saved, so nobody else can read them, including whoever runs this server. <b>If you lose both your passphrase and your recovery key, your journal cannot be recovered.</b></p>`+VFIELD("vfPass","Journal passphrase",'placeholder="At least 12 characters"')+VFIELD("vfPass2","Confirm passphrase")+`<p class="vtext" style="margin-top:8px">Use something different from your account password. A few unrelated words works well.</p>`},
+  unlock:{title:"Unlock your journal",submit:"Unlock",cancel:"Cancel",body:()=>`<p class="vtext">Enter your journal passphrase. It never leaves this device.</p>`+VFIELD("vfPass","Passphrase")+`<button type="button" class="vlink" id="vfForgot">Forgot your passphrase?</button>`},
+  recover:{title:"Use your recovery key",submit:"Reset passphrase",cancel:"Back",body:()=>`<label class="fl" for="vfRec">Recovery key</label><input id="vfRec" class="fi" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-...">`+VFIELD("vfNew","New passphrase",'placeholder="At least 12 characters"')+VFIELD("vfNew2","Confirm new passphrase")+VACCT},
+  change:{title:"Change passphrase",submit:"Change passphrase",cancel:"Cancel",body:()=>VFIELD("vfPass","Current passphrase")+VFIELD("vfNew","New passphrase",'placeholder="At least 12 characters"')+VFIELD("vfNew2","Confirm new passphrase")+VACCT},
+  newrecovery:{title:"New recovery key",submit:"Continue",cancel:"Cancel",body:()=>`<p class="vtext">This replaces your old recovery key, which stops working.</p>`+VFIELD("vfPass","Journal passphrase")+VACCT},
+  recovery:{title:"Save your recovery key",submit:"Finish",cancel:"Cancel",body:m=>`<p class="vtext">If you forget your passphrase, this key is the only way back in. It is shown once. Keep it somewhere safe, such as a password manager.</p><div class="vkey" id="vfKey">${esc(m.made.recoveryKey)}</div><div class="vrow"><button type="button" class="modal-btn" id="vfCopy">Copy</button><button type="button" class="modal-btn" id="vfDownload">Download</button></div><label class="vcheck"><input type="checkbox" id="vfSaved"> I have saved my recovery key</label>`}
+};
+function renderVaultModal(mode){
+  const def=VMODES[mode];vModal.mode=mode;
+  $("vTitle").textContent=def.title;$("vBody").innerHTML=def.body(vModal);
+  $("vSubmit").textContent=def.submit;$("vCancel").textContent=def.cancel;$("vMsg").textContent="";
+  const forgot=$("vfForgot");if(forgot)forgot.onclick=()=>renderVaultModal("recover");
+  if(mode==="recovery"){
+    const key=vModal.made.recoveryKey;
+    $("vfCopy").onclick=async()=>{try{await navigator.clipboard.writeText(key);$("vMsg").textContent="Copied."}catch(e){$("vMsg").textContent="Couldn't copy. Select the key and copy it by hand."}};
+    $("vfDownload").onclick=()=>{
+      const blob=new Blob([`Man Switch recovery key\n\n${key}\n\nKeep this somewhere safe. It lets you reset your journal passphrase.\n`],{type:"text/plain"});
+      const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="man-switch-recovery-key.txt";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    };
+  }
+  const first=$("vBody").querySelector("input:not([type=checkbox])");if(first)first.focus();
+}
+function openVaultModal(mode){
+  if(vModal)return vModal.promise;
+  let resolve;const promise=new Promise(r=>{resolve=r});
+  vModal={resolve,promise,mode,made:null,kind:null,acct:null};
+  $("vaultModal").classList.add("active");
+  renderVaultModal(mode);
+  return promise;
+}
+function closeVaultModal(result){
+  const m=vModal;vModal=null;
+  $("vaultModal").classList.remove("active");$("vBody").innerHTML="";$("vMsg").textContent="";
+  if(m)m.resolve(result||null);
+}
+$("vCancel").onclick=()=>{if(vModal&&vModal.mode==="recover")renderVaultModal("unlock");else closeVaultModal(null)};
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&vModal)closeVaultModal(null)});
+$("vForm").onsubmit=async e=>{
+  e.preventDefault();
+  const m=vModal;if(!m)return;
+  const say=t=>{$("vMsg").textContent=t||""},val=id=>$(id)?$(id).value:"";
+  const needNew=()=>{const p=val("vfNew"),bad=MSVault.checkPassphrase(p);if(bad){say(bad);return null}if(p!==val("vfNew2")){say("The new passphrases don't match.");return null}if(!val("vfAcct")){say("Enter your account password.");return null}return p};
+  $("vSubmit").disabled=true;
+  try{
+    if(m.mode==="setup"){
+      const p=val("vfPass"),bad=MSVault.checkPassphrase(p);
+      if(bad)return say(bad);
+      if(p!==val("vfPass2"))return say("The passphrases don't match.");
+      say("Creating your key...");
+      m.made=await MSVault.createVault(p);m.kind="create";
+      renderVaultModal("recovery");
+    }else if(m.mode==="unlock"){
+      say("Unlocking...");
+      const key=await MSVault.unlockWithPassphrase(V.record,val("vfPass"));
+      await vaultUnlocked(key);closeVaultModal(key);
+    }else if(m.mode==="recover"){
+      const np=needNew();if(!np)return;
+      say("Checking your recovery key...");
+      const dek=await MSVault.openForRewrap(V.record,{recoveryKey:val("vfRec")});
+      const next=await MSVault.rewrapPassphrase(dek,np);
+      say("Saving...");
+      await vaultPut({...next,recovery_wrapped_key:V.record.recovery_wrapped_key},val("vfAcct"));
+      const key=await MSVault.unlockWithPassphrase(V.record,np);
+      await vaultUnlocked(key);closeVaultModal(key);
+    }else if(m.mode==="change"){
+      const np=needNew();if(!np)return;
+      say("Checking your passphrase...");
+      const dek=await MSVault.openForRewrap(V.record,{passphrase:val("vfPass")});
+      const next=await MSVault.rewrapPassphrase(dek,np);
+      say("Saving...");
+      await vaultPut({...next,recovery_wrapped_key:V.record.recovery_wrapped_key},val("vfAcct"));
+      const key=await MSVault.unlockWithPassphrase(V.record,np);
+      await vaultUnlocked(key);closeVaultModal(key);
+    }else if(m.mode==="newrecovery"){
+      if(!val("vfAcct"))return say("Enter your account password.");
+      say("Checking your passphrase...");
+      const dek=await MSVault.openForRewrap(V.record,{passphrase:val("vfPass")});
+      const fresh=await MSVault.rewrapRecovery(dek);
+      m.made={recoveryKey:fresh.recoveryKey,recovery_wrapped_key:fresh.recovery_wrapped_key};m.kind="newrecovery";m.acct=val("vfAcct");
+      renderVaultModal("recovery");
+    }else if(m.mode==="recovery"){
+      if(!$("vfSaved").checked)return say("Tick the box once you have saved the key.");
+      say("Saving...");
+      if(m.kind==="create"){
+        const r=await apiFetch("/vault",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(m.made.vault)});
+        const j=await r.json().catch(()=>({}));
+        if(r.status===409){await vaultLoad(true);renderVaultModal("unlock");return say("Encryption was already set up from another device. Enter that passphrase.")}
+        if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Couldn't save your key");
+        V.record=j.vault;
+        await vaultUnlocked(m.made.key);closeVaultModal(m.made.key);
+      }else{
+        const v=V.record;
+        await vaultPut({kdf_salt:v.kdf_salt,kdf_iterations:v.kdf_iterations,wrapped_key:v.wrapped_key,recovery_wrapped_key:m.made.recovery_wrapped_key},m.acct);
+        closeVaultModal(V.key);
+      }
+    }
+  }catch(err){say(err&&err.message?err.message:"Something went wrong.")}
+  finally{$("vSubmit").disabled=false}
+};
+$("vaultLockBtn").onclick=async()=>{
+  if(V.state==="unlocked"){vaultForget();V.state="locked";renderVaultStatus();if(page==="journal")loadFeed();return}
+  await ensureKey();renderVaultStatus();
+};
+const vaultDialog=mode=>async()=>{
+  try{await vaultLoad()}catch(e){return}
+  openVaultModal(V.state==="none"?"setup":mode).then(renderVaultStatus);
+};
+$("vaultChangeBtn").onclick=vaultDialog("change");
+$("vaultRecoveryBtn").onclick=vaultDialog("newrecovery");
+
+async function encryptPhoto(key,f){
+  const bytes=new Uint8Array(await f.arrayBuffer());
+  if(!MSVault.sniffImageType(bytes))throw new Error("That file isn't a JPEG, PNG or WebP photo.");
+  return new Blob([await MSVault.encryptBytes(key,bytes)],{type:"application/octet-stream"});
+}
+async function readEntry(key,p){
+  if(!p.note_encrypted)return{...p,text:p.progress_note};
+  try{return{...p,text:await MSVault.decryptText(key,p.progress_note)}}
+  catch(e){return{...p,text:"",failed:true}}
+}
+async function showPhotos(key){
+  const imgs=[...document.querySelectorAll("#feed img[data-enc]")];
+  await Promise.all(imgs.map(async img=>{
+    const url=img.dataset.enc;
+    try{
+      let obj=IMG_CACHE.get(url);
+      if(!obj){
+        const r=await apiFetch(url);
+        if(!r.ok)throw new Error("fetch");
+        const bytes=await MSVault.decryptBytes(key,new Uint8Array(await r.arrayBuffer()));
+        const type=MSVault.sniffImageType(bytes);
+        if(!type)throw new Error("type");
+        obj=URL.createObjectURL(new Blob([bytes],{type}));
+        IMG_CACHE.set(url,obj);
+      }
+      if(img.isConnected)img.src=obj;
+    }catch(e){
+      if(img.isConnected){const p=document.createElement("p");p.className="hint";p.textContent="This photo can't be shown.";img.replaceWith(p)}
+    }
+  }));
+}
+function lockedFeed(){
+  const none=V.state==="none";
+  $("feed").innerHTML=`<div class="empty">${none?"Set up encryption to use your journal.":"Your journal is locked."}<br><button type="button" id="feedUnlock" class="modal-btn save" style="margin-top:14px">${none?"Set up encryption":"Unlock"}</button></div>`;
+  $("feedUnlock").onclick=()=>loadFeed();
+}
+
+/* Entries saved before encryption existed are converted in place, once, the first time you unlock.
+   Each conversion is verified by decrypting it again before it is sent, and the server refuses it if
+   the entry was edited elsewhere in the meantime (if_rev). */
+function encNote(t){const el=$("encNote");el.textContent=t||"";el.style.display=t?"block":"none"}
+async function putEntry(id,fd){
+  for(let i=0;i<6;i++){
+    const r=await apiFetch(`/checkin/${id}`,{method:"PUT",body:fd});
+    if(r.status!==429)return r;
+    const wait=Math.min(90,parseInt(r.headers.get("Retry-After"),10)||15);
+    await new Promise(res=>setTimeout(res,wait*1000));
+  }
+  throw new Error("The server is busy. Older entries will be encrypted next time.");
+}
+async function migrateOne(key,p){
+  let envelope=p.progress_note;
+  if(!p.note_encrypted){
+    envelope=await MSVault.encryptText(key,p.progress_note);
+    if(await MSVault.decryptText(key,envelope)!==p.progress_note)throw new Error("Encryption self-check failed, nothing was changed.");
+  }
+  const fd=new FormData();
+  fd.append("note",envelope);fd.append("category",p.category);fd.append("if_rev",String(p.rev));
+  let imageFailed=false;
+  if(p.image_url&&!p.image_encrypted){
+    try{
+      const ir=await apiFetch(`/checkin/${p.id}/image`);
+      if(!ir.ok||ir.headers.get("X-Image-Encrypted")==="1")throw new Error("unavailable");
+      const bytes=new Uint8Array(await ir.arrayBuffer());
+      if(!MSVault.sniffImageType(bytes))throw new Error("not an image");
+      const blob=await MSVault.encryptBytes(key,bytes);
+      const back=await MSVault.decryptBytes(key,blob);
+      if(back.length!==bytes.length||back.some((b,i)=>b!==bytes[i]))throw new Error("self-check");
+      fd.append("image",new Blob([blob],{type:"application/octet-stream"}),"photo.bin");
+    }catch(e){imageFailed=true}
+  }
+  const r=await putEntry(p.id,fd);
+  if(r.status===409)return{changed:true,imageFailed:false};   // edited elsewhere meanwhile: leave it
+  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(typeof e.detail==="string"?e.detail:"Couldn't encrypt an older entry")}
+  return{changed:false,imageFailed};
+}
+async function migrateLegacy(key){
+  if(MIGRATE.running||V.key!==key)return;
+  MIGRATE.running=true;
+  try{
+    const run=async()=>{
+      const r=await apiFetch("/history?category=all");
+      if(!r.ok)return 0;
+      const todo=(await r.json()).filter(p=>(!p.note_encrypted||(p.image_url&&!p.image_encrypted))&&!MIGRATE.skip.has(p.id));
+      let done=0;
+      for(const p of todo){
+        encNote(`Encrypting your older entries... ${done} of ${todo.length}`);
+        const res=await migrateOne(key,p);
+        if(res.changed||res.imageFailed)MIGRATE.skip.add(p.id);
+        done++;
+      }
+      return done;
+    };
+    const n=navigator.locks?await navigator.locks.request("man-switch-migrate",run):await run();
+    if(n){
+      encNote(`Encrypted ${n} older ${n===1?"entry":"entries"}.`);setTimeout(()=>encNote(""),6000);
+      if(page==="journal"&&V.key===key)loadFeed();
+    }else encNote("");
+  }catch(e){encNote(e&&e.message?e.message:"Couldn't finish encrypting older entries. They will be retried next time.")}
+  finally{MIGRATE.running=false}
+}
+
 async function loadFeed(){
   $("feed").innerHTML='<div class="empty">Loading...</div>';
   const mine=feedFilter;
   try{
+    const key=await ensureKey();
+    if(mine!==feedFilter)return;
+    if(!key){lockedFeed();return}
     const r=await apiFetch("/history?category="+mine);
     if(!r.ok)throw new Error();
     const rows=await r.json();
     if(mine!==feedFilter)return;
+    migrateLegacy(key);
     if(!rows.length){$("feed").innerHTML=mine==="all"?'<div class="empty">Nothing here yet. Write your first entry above.</div>':`<div class="empty">Nothing tagged ${esc(TAGS[mine].label)} yet.</div>`;return}
-    $("feed").innerHTML=rows.map(p=>`<article class="card" data-id="${p.id}" data-cat="${esc(p.category)}"><div class="meta"><span>${esc(when(p.timestamp))}${tagPill(p.category)}</span><div class="card-actions"><button class="card-btn edit-btn" data-id="${p.id}">Edit</button><button class="card-btn delete-btn" data-id="${p.id}">Delete</button></div></div><p class="note">${esc(p.progress_note)}</p>${p.image_url?`<img src="${esc(p.image_url)}" alt="Attached photo" loading="lazy">`:""}</article>`).join("");
+    const items=await Promise.all(rows.map(p=>readEntry(key,p)));
+    if(mine!==feedFilter)return;
+    FEED_TEXT.clear();items.forEach(p=>{if(!p.failed)FEED_TEXT.set(p.id,p.text)});
+    $("feed").innerHTML=items.map(p=>`<article class="card" data-id="${p.id}" data-cat="${esc(p.category)}"><div class="meta"><span>${esc(when(p.timestamp))}${tagPill(p.category)}</span><div class="card-actions">${p.failed?"":`<button class="card-btn edit-btn" data-id="${p.id}">Edit</button>`}<button class="card-btn delete-btn" data-id="${p.id}">Delete</button></div></div>${p.failed?'<p class="hint">This entry can\'t be decrypted with the current key.</p>':`<p class="note">${esc(p.text)}</p>`}${p.image_url?(p.image_encrypted?`<img data-enc="${esc(p.image_url)}" alt="Attached photo">`:`<img src="${esc(p.image_url)}" alt="Attached photo" loading="lazy">`):""}</article>`).join("");
     document.querySelectorAll(".edit-btn").forEach(btn=>btn.onclick=()=>openEditModal(parseInt(btn.dataset.id,10)));
     document.querySelectorAll(".delete-btn").forEach(btn=>btn.onclick=()=>deleteEntry(parseInt(btn.dataset.id,10)));
+    showPhotos(key);
   }catch(e){if(!$("authShell").classList.contains("hidden"))return;$("feed").innerHTML='<div class="empty">Couldn\'t load entries. Refresh to try again.</div>'}
 }
 
 function openEditModal(id){
   const card=document.querySelector(`article.card[data-id="${id}"]`);
-  if(!card)return;
+  if(!card||!FEED_TEXT.has(id))return;
   editingId=id;
   editFile=null;
   editRemove=false;
-  $("editNote").value=card.querySelector(".note").textContent;
+  $("editNote").value=FEED_TEXT.get(id);
   $("editCategory").value=card.dataset.cat||"journal";
   $("editMsg").textContent="";
   const img=card.querySelector("img");
-  if(img){$("editPreview").style.display="block";$("editPreviewImg").src=img.src}else{$("editPreview").style.display="none"}
+  if(img&&img.getAttribute("src")){$("editPreview").style.display="block";$("editPreviewImg").src=img.src}else{$("editPreview").style.display="none"}
   $("editModal").classList.add("active");
   $("editNote").focus();
 }
@@ -826,9 +1129,14 @@ $("editRemoveImg").onclick=()=>{editFile=null;editRemove=true;$("editPreview").s
 $("editSave").onclick=async()=>{
   const note=$("editNote").value.trim();
   if(!note){$("editMsg").textContent="Write something first.";return}
-  const fd=new FormData();fd.append("note",note);fd.append("category",$("editCategory").value);if(editFile)fd.append("image",editFile);else if(editRemove)fd.append("remove_image","true");
   $("editSave").disabled=true;$("editMsg").textContent="Saving...";
   try{
+    const key=await ensureKey();
+    if(!key)throw new Error("Unlock your journal to save changes.");
+    const fd=new FormData();
+    fd.append("note",await MSVault.encryptText(key,note));
+    fd.append("category",$("editCategory").value);
+    if(editFile)fd.append("image",await encryptPhoto(key,editFile),"photo.bin");else if(editRemove)fd.append("remove_image","true");
     const r=await apiFetch(`/checkin/${editingId}`,{method:"PUT",body:fd});
     if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(e.detail||"Update failed")}
     $("editMsg").textContent="Updated.";await loadFeed();closeEditModal();
@@ -854,9 +1162,14 @@ $("rm").onclick=()=>{file=null;$("preview").style.display="none"};
 $("post").onclick=async()=>{
   const note=$("note").value.trim();
   if(!note){$("msg").textContent="Write something first.";return}
-  const fd=new FormData();fd.append("note",note);fd.append("category",postTag);if(file)fd.append("image",file);
   $("post").disabled=true;$("msg").textContent="Posting...";
   try{
+    const key=await ensureKey();
+    if(!key)throw new Error("Unlock your journal to post.");
+    const fd=new FormData();
+    fd.append("note",await MSVault.encryptText(key,note));
+    fd.append("category",postTag);
+    if(file)fd.append("image",await encryptPhoto(key,file),"photo.bin");
     const r=await apiFetch("/checkin",{method:"POST",body:fd});
     if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(e.detail||"Post failed")}
     $("note").value="";file=null;$("preview").style.display="none";$("msg").textContent="Posted.";if(feedFilter!=="all"&&feedFilter!==postTag)setFilter(postTag,false);else await loadFeed();

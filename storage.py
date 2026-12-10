@@ -10,7 +10,8 @@ logger = logging.getLogger(__name__)
 sb = create_client(os.getenv("SUPABASE_URL"), os.getenv("SUPABASE_SERVICE_KEY"))
 
 def upload_image(file_bytes, content_type, category):
-    ext = content_type.split("/")[-1].replace("jpeg", "jpg")
+    # Encrypted photos arrive as opaque bytes; the real image type is only known to the owner's browser.
+    ext = "bin" if content_type == "application/octet-stream" else content_type.split("/")[-1].replace("jpeg", "jpg")
     path = f"{category}/{uuid.uuid4()}.{ext}"
     response = sb.storage.from_("post-images").upload(
         path,
@@ -25,6 +26,10 @@ def get_signed_url(path):
     if not url.startswith("https://"):
         url = os.getenv("SUPABASE_URL") + url
     return url
+
+def download_image(path):
+    """Raw bytes of a stored photo. For encrypted photos that is ciphertext only the owner's browser can open."""
+    return sb.storage.from_("post-images").download(path)
 
 def delete_image(path):
     """Delete an image from Supabase Storage."""

@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import ratelimit
-from fakes import AppTestCase, main
+from fakes import AppTestCase, enc_note, main
 
 
 class RateLimiterUnitTests(unittest.TestCase):
@@ -80,7 +80,7 @@ class WriteAndGlobalLimitTests(AppTestCase):
     def test_entry_writes_are_limited_per_user(self):
         with self.client() as client:
             self.register(client)
-            statuses = [client.post("/checkin", data={"note": "x"}).status_code for _ in range(61)]
+            statuses = [client.post("/checkin", data={"note": enc_note("x")}).status_code for _ in range(61)]
             self.assertEqual(statuses[:60], [200] * 60)
             self.assertEqual(statuses[60], 429)
 

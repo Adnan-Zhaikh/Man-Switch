@@ -8,7 +8,7 @@ A self-hosted accountability journal and dead-man's switch. Check in regularly; 
 
 - **Dashboard:** consistency score and streaks, a 13-week activity heatmap, habit completion, tasks finished vs moved to a later day, check-in safety margin, weekday and time-of-day patterns, and plain-language insights. Switch between 7, 30 and 90 days.
 - **Check-in:** press and hold a button for a second (optionally pick a mood). No typing. Resets your deadline.
-- **Journal:** notes with optional photos, full edit and delete. Tag each post as **Journal**, **Goal** or **Important** and filter the feed by tag. Posting also resets the deadline.
+- **Journal:** notes with optional photos, full edit and delete. Tag each post as **Journal**, **Goal** or **Important** and filter the feed by tag. Posting also resets the deadline. **Entries and photos are end-to-end encrypted** (see below).
 - **Habits:** daily streaks with a GitHub-style commit grid.
 - **Calendar:** plan events on any day. An **email arrives one hour before** each event.
 - **Tasks:** daily to-do list with reminders, stats and an Android widget feed (`/todo`).
@@ -31,7 +31,7 @@ cp .env.example .env                               # then fill it in
 python -m uvicorn main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/` and register. Tests: `SESSION_SECRET=x python -m unittest discover -s tests`.
+Open `http://127.0.0.1:8000/` and register. Tests: `SESSION_SECRET=x python -m unittest discover -s tests` (the browser crypto tests need Node 20+; they are skipped without it, or run them with `node --test tests/vault.test.js`).
 
 1. **Supabase:** create a project, copy the **Transaction pooler** connection string as `DATABASE_URL`, create a **private** bucket named `post-images`, and copy the project URL and a secret key. Tables are created and upgraded automatically on start.
 2. **Push alerts:** run `python generate_vapid_keys.py`, put `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (`mailto:you@example.com`) in `.env`, then tap **Enable alerts** under *More* on each device. iPhone needs the site added to the Home Screen first.
@@ -56,6 +56,19 @@ Reminders go out on the first scheduler check after the one-hour mark, so timing
 - An **active day** is any day with a check-in, post, habit commit or finished task. Today never counts against you until it ends.
 - **Moved to a later day** is counted whenever a task's day moves later (for example to tomorrow). It started counting when the dashboard was added, so older tasks show zero.
 - Insights are simple rules with minimum-data checks (about a week of use), not AI.
+
+## Journal encryption
+
+Journal text and photos (all three tags) are encrypted in the browser before they are sent. The server and database only ever hold ciphertext.
+
+- **Passphrase:** on first use of the Journal you create a passphrase (12+ characters, different from your account password). It never leaves your device.
+- **Keys:** a random data key encrypts every entry (AES-256-GCM). That key is stored on the server only in wrapped form: once under a key derived from your passphrase (PBKDF2-SHA256, 600,000 iterations) and once under a **recovery key** shown to you a single time. Changing your passphrase re-wraps the data key; no entry is re-encrypted.
+- **Losing access:** forget the passphrase and use the recovery key (More → Journal encryption). **Lose both and the journal cannot be recovered by anyone.**
+- **Unlocking:** the unlocked key is kept as a non-extractable key in the browser until your login session would expire, and is wiped on logout or **Lock**. Each new device asks for the passphrase once.
+- **Older entries:** entries saved before this existed are converted in place, in your browser, the first time you unlock (a banner shows progress). Each is verified by decrypting it again before it is sent, and a conversion is refused if the entry was edited elsewhere meanwhile. Old plaintext photos are deleted from storage afterwards.
+- **What the server still sees:** timestamps, the tag (Journal/Goal/Important), whether an entry has a photo, and approximate sizes. That is what the deadline alert and dashboard run on, so they keep working. Hold-to-confirm check-ins (and their mood), habits, tasks and calendar events are **not** encrypted.
+- **Storage bucket:** encrypted photos are stored as `application/octet-stream`. If you restricted the `post-images` bucket to image MIME types, allow that type too.
+- **Limits:** the server can still delete or withhold entries, or swap one of your entries for another of your own. Old plaintext may remain in database backups or point-in-time recovery for as long as your host keeps them. Anything that can run script on the page while you are unlocked (an XSS bug, a malicious extension) can read your journal.
 
 ## Environment variables
 
@@ -85,7 +98,8 @@ See `.env.example` for the full list. Keep `.env` out of git; the Supabase secre
 | Auth | `/auth/register` (optional `email`), `/auth/login`, `/auth/logout`, `/auth/me`, `PUT /auth/email` |
 | Dashboard | `GET /dashboard?range=7\|30\|90&tz=` (read-only, your own data) |
 | Check-in | `GET/POST /pulse` (hold-to-confirm, optional `mood`) |
-| Posts | `POST /checkin` (tag: `journal`, `task` for Goal, or `important`), `PUT/DELETE /checkin/{id}`, `GET /history?category=` (omit or `all` for every post) |
+| Posts | `POST /checkin` (tag: `journal`, `task` for Goal, or `important`; `note` and `image` must be encrypted by the browser, plaintext is rejected), `PUT/DELETE /checkin/{id}`, `GET /checkin/{id}/image` (ciphertext), `GET /history?category=` (omit or `all` for every post) |
+| Encryption | `GET/POST/PUT /vault` (wrapped keys only; `PUT` needs the account password) |
 | Calendar | `GET /events?start=&end=`, `POST /events`, `PATCH/DELETE /events/{id}` (needs an email on the account) |
 | Habits | `/habits`, `/habits/{id}`, `/habits/{id}/logs/{date}` |
 | Tasks | `/todos`, `/todos/{id}`, `/todos/day/{date}`, `/todos/stats`, `/todos/settings`, `/widget/summary` |
@@ -96,8 +110,8 @@ Over a rate limit the API returns `429` with `Retry-After`. Counters are in memo
 
 ## Security notes
 
-- Entries are stored as plain text. Keep real passwords out of the Important page.
-- Photos live in a private bucket behind one-hour signed URLs. Uploads are checked by their real file bytes; metadata such as GPS tags is kept.
+- Journal entries and photos are end-to-end encrypted (above), so a database leak or a curious host exposes no journal content. Still keep real passwords in a password manager.
+- Photos live in a private bucket, stored as ciphertext and served through the app behind your login. The browser checks that a file is really a JPEG, PNG or WebP before encrypting it.
 - Passwords use PBKDF2-SHA256. Login, registration and writes are rate limited.
 - Email addresses are not verified. Reminders go only to the address on the account, one email per event, capped at 500 events per account. Close registration from the admin page once your people have signed up.
 - The admin page shows account metadata only, never entries or photos.
@@ -108,7 +122,8 @@ Over a rate limit the API returns `429` with `Retry-After`. Counters are in memo
 - [x] Calendar with email reminders, hold-to-confirm check-in, dashboard with insights
 - [ ] Verify email addresses before sending reminders
 - [ ] Recurring calendar events
-- [ ] Full-text search, export as JSON/CSV
+- [x] End-to-end encrypted journal and photos
+- [ ] Full-text search (client-side, since the server can't read entries), export as JSON/CSV
 - [ ] Custom deadline per category
 
 ## License

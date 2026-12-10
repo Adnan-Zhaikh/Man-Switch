@@ -25,6 +25,29 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
 
 
+def enc_note(label="note"):
+    """A well-formed encrypted note envelope (v1.<iv>.<ciphertext>). The server only checks its shape,
+    so tests can use fake ciphertext; the real thing is covered by tests/vault.test.js."""
+    body = "".join(c if c.isalnum() else "x" for c in str(label))[:20].ljust(22, "x")
+    return "v1." + "A" * 16 + "." + body
+
+
+def enc_blob(plain=PNG, extra=0):
+    """A well-formed encrypted photo: the MSE1 header, a 12-byte IV, then (fake) ciphertext + 16-byte tag."""
+    return b"MSE1" + b"\x01" * 12 + bytes(len(plain) + 16 + extra)
+
+
+def good_vault(**over):
+    vault = {
+        "kdf_salt": "s" * 22,
+        "kdf_iterations": 600000,
+        "wrapped_key": "v1." + "A" * 16 + "." + "w" * 64,
+        "recovery_wrapped_key": "v1." + "B" * 16 + "." + "r" * 64,
+    }
+    vault.update(over)
+    return vault
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
@@ -37,6 +60,7 @@ class FakeStore:
         self.events, self.next_event = {}, 1
         self.next_user, self.next_checkin = 1, 1
         self.uploads, self.deleted_images = [], []
+        self.vaults, self.stored_files = {}, {}
 
     # users
     def create_user(self, username, password_hash, is_admin=False, email=None):
@@ -86,6 +110,7 @@ class FakeStore:
         paths = [c["image_url"] for c in self.checkins.values() if c["user_id"] == user_id and c["image_url"]]
         self.checkins = {k: c for k, c in self.checkins.items() if c["user_id"] != user_id}
         self.subs = [s for s in self.subs if s["user_id"] != user_id]
+        self.vaults.pop(user_id, None)
         self.tasks = {k: t for k, t in self.tasks.items() if t["user_id"] != user_id}
         self.habits = {k: h for k, h in self.habits.items() if h["user_id"] != user_id}
         self.habit_logs = {k: v for k, v in self.habit_logs.items() if v["user_id"] != user_id}
@@ -101,14 +126,16 @@ class FakeStore:
         self.settings[key] = value
 
     # check-ins
-    def add_checkin(self, user_id, note, category="journal", image_url=None):
+    def add_checkin(self, user_id, note, category="journal", image_url=None, note_encrypted=False, image_encrypted=False):
         c = {"id": self.next_checkin, "user_id": user_id, "timestamp": now_iso(),
-             "progress_note": note, "image_url": image_url, "category": category}
+             "progress_note": note, "image_url": image_url, "category": category,
+             "note_encrypted": note_encrypted, "image_encrypted": image_encrypted, "rev": 0}
         self.checkins[c["id"]] = c
         self.next_checkin += 1
 
     def _row(self, c):
-        return (c["id"], c["timestamp"], c["progress_note"], c["image_url"], c["category"])
+        return (c["id"], c["timestamp"], c["progress_note"], c["image_url"], c["category"],
+                c["note_encrypted"], c["image_encrypted"], c["rev"])
 
     def get_all_checkins(self, user_id, category=None, exclude_category=None):
         rows = [c for c in self.checkins.values()
@@ -127,15 +154,17 @@ class FakeStore:
         c = self.checkins.get(checkin_id)
         return self._row(c) if c and c["user_id"] == user_id else None
 
-    def update_checkin(self, checkin_id, user_id, note, category, image_url=None, remove_image=False):
+    def update_checkin(self, checkin_id, user_id, note, category, image_url=None, remove_image=False,
+                       note_encrypted=False, image_encrypted=False, if_rev=None):
         c = self.checkins.get(checkin_id)
-        if not c or c["user_id"] != user_id:
+        if not c or c["user_id"] != user_id or (if_rev is not None and c["rev"] != if_rev):
             return False
-        c["progress_note"], c["category"] = note, category
+        c["rev"] += 1
+        c["progress_note"], c["category"], c["note_encrypted"] = note, category, note_encrypted
         if image_url is not None:
-            c["image_url"] = image_url
+            c["image_url"], c["image_encrypted"] = image_url, image_encrypted
         elif remove_image:
-            c["image_url"] = None
+            c["image_url"], c["image_encrypted"] = None, False
         return True
 
     def delete_checkin(self, checkin_id, user_id):
@@ -409,8 +438,10 @@ class FakeStore:
 
     # storage
     def upload_image(self, file_bytes, content_type, category):
-        path = f"{category}/img-{len(self.uploads) + 1}.{content_type.split('/')[-1]}"
+        ext = "bin" if content_type == "application/octet-stream" else content_type.split("/")[-1]
+        path = f"{category}/img-{len(self.uploads) + 1}.{ext}"
         self.uploads.append((path, content_type, len(file_bytes)))
+        self.stored_files[path] = file_bytes
         return path
 
     def delete_image(self, path):
@@ -420,6 +451,32 @@ class FakeStore:
     def get_signed_url(self, path):
         return f"https://cdn.example/{path}"
 
+    def download_image(self, path):
+        if path not in self.stored_files:
+            raise FileNotFoundError(path)
+        return self.stored_files[path]
+
+    # encryption vaults
+    def get_vault(self, user_id):
+        v = self.vaults.get(user_id)
+        return dict(v) if v else None
+
+    def create_vault(self, user_id, kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key):
+        if user_id in self.vaults:
+            return False
+        self.vaults[user_id] = {"kdf_salt": kdf_salt, "kdf_iterations": kdf_iterations,
+                                "wrapped_key": wrapped_key, "recovery_wrapped_key": recovery_wrapped_key,
+                                "version": 1}
+        return True
+
+    def update_vault(self, user_id, expected_version, kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key):
+        v = self.vaults.get(user_id)
+        if not v or v["version"] != expected_version:
+            return False
+        v.update(kdf_salt=kdf_salt, kdf_iterations=kdf_iterations, wrapped_key=wrapped_key,
+                 recovery_wrapped_key=recovery_wrapped_key, version=v["version"] + 1)
+        return True
+
 
 STORE_NAMES = [
     "create_user", "get_user_by_username", "get_user_by_id", "set_user_admin", "has_users",
@@ -427,7 +484,8 @@ STORE_NAMES = [
     "get_setting", "set_setting", "add_checkin", "get_all_checkins", "get_checkin_by_id",
     "update_checkin", "delete_checkin", "get_users_for_deadline_check", "claim_alert", "release_alert",
     "upsert_push_subscription", "get_push_subscriptions", "count_push_subscriptions",
-    "delete_push_subscription", "upload_image", "delete_image", "get_signed_url",
+    "delete_push_subscription", "upload_image", "delete_image", "get_signed_url", "download_image",
+    "get_vault", "create_vault", "update_vault",
     "add_task", "get_task", "list_tasks", "count_tasks_on_day", "update_task", "delete_task",
     "task_day_counts", "get_todo_settings", "update_todo_settings", "set_widget_token_hash",
     "get_user_by_widget_token_hash", "get_users_with_open_tasks", "claim_todo_reminder",

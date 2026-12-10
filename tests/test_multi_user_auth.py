@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from fakes import JPEG, PNG, AppTestCase, main
+from fakes import JPEG, PNG, AppTestCase, enc_blob, enc_note, main
 from auth import hash_password, verify_password
 
 
@@ -48,11 +48,14 @@ class AuthTests(AppTestCase):
         self.assertNotIn("ntfy_topic", self.store.users[1])
 
 
+BIN = "application/octet-stream"
+
+
 class CheckinTests(AppTestCase):
     def test_checkin_ownership_isolation(self):
         with self.client() as a:
             self.register(a, "alice")
-            self.assertEqual(a.post("/checkin", data={"note": "alice note", "category": "journal"}).status_code, 200)
+            self.assertEqual(a.post("/checkin", data={"note": enc_note("alice note"), "category": "journal"}).status_code, 200)
             history = a.get("/history?category=journal").json()
             self.assertEqual(len(history), 1)
             checkin_id = history[0]["id"]
@@ -61,42 +64,82 @@ class CheckinTests(AppTestCase):
             self.register(b, "bob")
             self.assertEqual(b.get("/history?category=journal").json(), [])
             self.assertEqual(b.delete(f"/checkin/{checkin_id}").status_code, 404)
-            res = b.put(f"/checkin/{checkin_id}", data={"note": "intrusion", "category": "journal"})
+            res = b.put(f"/checkin/{checkin_id}", data={"note": enc_note("intrusion"), "category": "journal"})
             self.assertEqual(res.status_code, 404)
 
-    def test_note_must_be_non_blank_and_within_limit(self):
+    def test_plaintext_notes_are_refused(self):
+        """The server only accepts ciphertext, so an out-of-date page can't quietly save readable text."""
         with self.client() as client:
             self.register(client)
-            self.assertEqual(client.post("/checkin", data={"note": "   "}).status_code, 422)
-            self.assertEqual(client.post("/checkin", data={"note": "x" * 2001}).status_code, 422)
-            self.assertEqual(client.post("/checkin", data={"note": "x" * 2000}).status_code, 200)
+            for note in ("hello", "   ", "x" * 2000, "v1.short.short", "v2." + "A" * 16 + "." + "B" * 30,
+                         "v1." + "A" * 16 + "." + "B" * 30 + " trailing words"):
+                res = client.post("/checkin", data={"note": note})
+                self.assertEqual(res.status_code, 422, note)
+            self.assertIn("encrypted", client.post("/checkin", data={"note": "hello"}).json()["detail"])
+            self.assertEqual(self.store.checkins, {})
 
-    def test_upload_rejects_spoofed_content_type(self):
+    def test_plaintext_edit_is_refused_and_leaves_the_entry_alone(self):
         with self.client() as client:
             self.register(client)
-            res = client.post("/checkin", data={"note": "hi"},
-                              files={"image": ("evil.png", b"<html>not an image</html>", "image/png")})
-            self.assertEqual(res.status_code, 400)
+            client.post("/checkin", data={"note": enc_note("original")})
+            res = client.put("/checkin/1", data={"note": "plain edit", "category": "journal"})
+            self.assertEqual(res.status_code, 422)
+            self.assertEqual(self.store.checkins[1]["progress_note"], enc_note("original"))
+
+    def test_ciphertext_size_limit(self):
+        with self.client() as client:
+            self.register(client)
+            header = "v1." + "A" * 16 + "."
+            self.assertEqual(client.post("/checkin", data={"note": header + "x" * (16000 - len(header))}).status_code, 200)
+            self.assertEqual(client.post("/checkin", data={"note": header + "x" * (16001 - len(header))}).status_code, 422)
+
+    def test_stored_note_is_the_ciphertext_and_flagged_encrypted(self):
+        with self.client() as client:
+            self.register(client)
+            client.post("/checkin", data={"note": enc_note("hello"), "category": "task"})
+            row = self.store.checkins[1]
+            self.assertEqual((row["progress_note"], row["note_encrypted"], row["image_encrypted"]),
+                             (enc_note("hello"), True, False))
+            item = client.get("/history?category=task").json()[0]
+            self.assertEqual((item["progress_note"], item["note_encrypted"]), (enc_note("hello"), True))
+
+    def test_upload_rejects_plain_images_and_spoofed_envelopes(self):
+        with self.client() as client:
+            self.register(client)
+            for name, data in (("a.png", PNG), ("b.jpg", JPEG), ("evil.png", b"<html>not an image</html>"),
+                               ("short.bin", b"MSE1"), ("fake.bin", b"XXXX" + bytes(64))):
+                res = client.post("/checkin", data={"note": enc_note("hi")}, files={"image": (name, data, BIN)})
+                self.assertEqual(res.status_code, 400, name)
             self.assertEqual(self.store.uploads, [])
             self.assertEqual(self.store.checkins, {})
 
-    def test_upload_uses_detected_type_and_rejects_oversize(self):
+    def test_encrypted_upload_is_stored_as_opaque_bytes(self):
         with self.client() as client:
             self.register(client)
-            ok = client.post("/checkin", data={"note": "hi"}, files={"image": ("a.jpg", PNG, "image/jpeg")})
+            blob = enc_blob()
+            ok = client.post("/checkin", data={"note": enc_note("hi")}, files={"image": ("a.jpg", blob, "image/jpeg")})
             self.assertEqual(ok.status_code, 200)
-            self.assertEqual(self.store.uploads[0][1], "image/png")
-            big = client.post("/checkin", data={"note": "hi"},
-                              files={"image": ("big.png", PNG + b"\x00" * (5 * 1024 * 1024), "image/png")})
-            self.assertEqual(big.status_code, 400)
+            path, content_type, size = self.store.uploads[0]
+            self.assertEqual((content_type, size, path.endswith(".bin")), (BIN, len(blob), True))
+            self.assertEqual(self.store.stored_files[path], blob)
+            row = self.store.checkins[1]
+            self.assertEqual((row["note_encrypted"], row["image_encrypted"]), (True, True))
+
+    def test_upload_rejects_oversize(self):
+        with self.client() as client:
+            self.register(client)
+            fits = enc_blob(extra=5 * 1024 * 1024 - len(PNG))  # a 5 MB photo plus the encryption overhead
+            self.assertEqual(client.post("/checkin", data={"note": enc_note("a")}, files={"image": ("a.bin", fits, BIN)}).status_code, 200)
+            big = enc_blob(extra=5 * 1024 * 1024 + 1024)  # more than the overhead allowance past 5 MB
+            self.assertEqual(client.post("/checkin", data={"note": enc_note("b")}, files={"image": ("b.bin", big, BIN)}).status_code, 400)
 
     def test_edit_replacing_image_deletes_old_one_after_update(self):
         with self.client() as client:
             self.register(client)
-            client.post("/checkin", data={"note": "n"}, files={"image": ("a.png", PNG, "image/png")})
+            client.post("/checkin", data={"note": enc_note("n")}, files={"image": ("a.bin", enc_blob(), BIN)})
             old = self.store.checkins[1]["image_url"]
-            res = client.put("/checkin/1", data={"note": "edited", "category": "journal"},
-                             files={"image": ("b.jpg", JPEG, "image/jpeg")})
+            res = client.put("/checkin/1", data={"note": enc_note("edited"), "category": "journal"},
+                             files={"image": ("b.bin", enc_blob(JPEG), BIN)})
             self.assertEqual(res.status_code, 200)
             self.assertNotEqual(self.store.checkins[1]["image_url"], old)
             self.assertEqual(self.store.deleted_images, [old])
@@ -104,29 +147,32 @@ class CheckinTests(AppTestCase):
     def test_edit_can_remove_image(self):
         with self.client() as client:
             self.register(client)
-            client.post("/checkin", data={"note": "n"}, files={"image": ("a.png", PNG, "image/png")})
+            client.post("/checkin", data={"note": enc_note("n")}, files={"image": ("a.bin", enc_blob(), BIN)})
             old = self.store.checkins[1]["image_url"]
-            res = client.put("/checkin/1", data={"note": "e", "category": "journal", "remove_image": "true"})
+            res = client.put("/checkin/1", data={"note": enc_note("e"), "category": "journal", "remove_image": "true"})
             self.assertEqual(res.status_code, 200)
             self.assertIsNone(self.store.checkins[1]["image_url"])
+            self.assertFalse(self.store.checkins[1]["image_encrypted"])
             self.assertEqual(self.store.deleted_images, [old])
 
     def test_edit_without_image_fields_keeps_image(self):
         with self.client() as client:
             self.register(client)
-            client.post("/checkin", data={"note": "n"}, files={"image": ("a.png", PNG, "image/png")})
+            client.post("/checkin", data={"note": enc_note("n")}, files={"image": ("a.bin", enc_blob(), BIN)})
             old = self.store.checkins[1]["image_url"]
-            client.put("/checkin/1", data={"note": "edited", "category": "journal"})
+            client.put("/checkin/1", data={"note": enc_note("edited"), "category": "journal"})
             self.assertEqual(self.store.checkins[1]["image_url"], old)
+            self.assertTrue(self.store.checkins[1]["image_encrypted"])
             self.assertEqual(self.store.deleted_images, [])
 
-    def test_history_survives_unsignable_image(self):
+    def test_history_survives_unsignable_legacy_image(self):
         def boom(_path):
             raise RuntimeError("storage down")
 
         with self.client() as client:
             self.register(client)
-            client.post("/checkin", data={"note": "n"}, files={"image": ("a.png", PNG, "image/png")})
+            # a photo saved before encryption existed is still served through a signed URL
+            self.store.add_checkin(1, "old plaintext", "journal", "journal/old.png")
             with patch.object(main, "get_signed_url", boom):
                 res = client.get("/history?category=journal")
             self.assertEqual(res.status_code, 200)

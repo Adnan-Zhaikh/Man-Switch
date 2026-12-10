@@ -70,8 +70,34 @@ def init_db():
         cursor.execute(
             "ALTER TABLE checkins ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE"
         )
+        # End-to-end encryption: rows written before it existed stay FALSE until the owner's browser
+        # re-encrypts them. TRUE means progress_note / the stored photo are ciphertext the server can't read.
+        cursor.execute(
+            "ALTER TABLE checkins ADD COLUMN IF NOT EXISTS note_encrypted BOOLEAN NOT NULL DEFAULT FALSE"
+        )
+        cursor.execute(
+            "ALTER TABLE checkins ADD COLUMN IF NOT EXISTS image_encrypted BOOLEAN NOT NULL DEFAULT FALSE"
+        )
+        # Bumped on every edit, so the browser can re-encrypt an older entry only if nobody changed it meanwhile.
+        cursor.execute("ALTER TABLE checkins ADD COLUMN IF NOT EXISTS rev INTEGER NOT NULL DEFAULT 0")
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_checkins_user_timestamp ON checkins (user_id, timestamp DESC)"
+        )
+        # The user's data key, wrapped (encrypted) in their browser by a passphrase-derived key and by a
+        # recovery key. Useless without either secret, neither of which ever reaches the server.
+        cursor.execute(
+            '''
+            CREATE TABLE IF NOT EXISTS vaults (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                kdf_salt TEXT NOT NULL,
+                kdf_iterations INTEGER NOT NULL,
+                wrapped_key TEXT NOT NULL,
+                recovery_wrapped_key TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            '''
         )
         cursor.execute(
             '''
@@ -285,11 +311,14 @@ def admin_delete_user(user_id):
 # ---- check-ins --------------------------------------------------------------
 
 
-def add_checkin(user_id, note, category="journal", image_url=None):
+CHECKIN_COLUMNS = "id, timestamp, progress_note, image_url, category, note_encrypted, image_encrypted, rev"
+
+
+def add_checkin(user_id, note, category="journal", image_url=None, note_encrypted=False, image_encrypted=False):
     with _cursor() as cursor:
         cursor.execute(
-            "INSERT INTO checkins (user_id, timestamp, progress_note, category, image_url) VALUES (%s, %s, %s, %s, %s)",
-            (user_id, _now(), note, category, image_url),
+            "INSERT INTO checkins (user_id, timestamp, progress_note, category, image_url, note_encrypted, image_encrypted) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (user_id, _now(), note, category, image_url, note_encrypted, image_encrypted),
         )
 
 
@@ -297,17 +326,17 @@ def get_all_checkins(user_id, category=None, exclude_category=None):
     with _cursor() as cursor:
         if exclude_category:
             cursor.execute(
-                "SELECT id, timestamp, progress_note, image_url, category FROM checkins WHERE user_id = %s AND category <> %s ORDER BY timestamp DESC",
+                f"SELECT {CHECKIN_COLUMNS} FROM checkins WHERE user_id = %s AND category <> %s ORDER BY timestamp DESC",
                 (user_id, exclude_category),
             )
         elif category:
             cursor.execute(
-                "SELECT id, timestamp, progress_note, image_url, category FROM checkins WHERE user_id = %s AND category = %s ORDER BY timestamp DESC",
+                f"SELECT {CHECKIN_COLUMNS} FROM checkins WHERE user_id = %s AND category = %s ORDER BY timestamp DESC",
                 (user_id, category),
             )
         else:
             cursor.execute(
-                "SELECT id, timestamp, progress_note, image_url, category FROM checkins WHERE user_id = %s ORDER BY timestamp DESC",
+                f"SELECT {CHECKIN_COLUMNS} FROM checkins WHERE user_id = %s ORDER BY timestamp DESC",
                 (user_id,),
             )
         return cursor.fetchall()
@@ -316,29 +345,34 @@ def get_all_checkins(user_id, category=None, exclude_category=None):
 def get_checkin_by_id(checkin_id, user_id):
     with _cursor() as cursor:
         cursor.execute(
-            "SELECT id, timestamp, progress_note, image_url, category FROM checkins WHERE id = %s AND user_id = %s",
+            f"SELECT {CHECKIN_COLUMNS} FROM checkins WHERE id = %s AND user_id = %s",
             (checkin_id, user_id),
         )
         return cursor.fetchone()
 
 
-def update_checkin(checkin_id, user_id, note, category, image_url=None, remove_image=False):
-    """Update a check-in owned by user_id. Returns False if it doesn't exist.
+def update_checkin(
+    checkin_id, user_id, note, category, image_url=None, remove_image=False,
+    note_encrypted=False, image_encrypted=False, if_rev=None,
+):
+    """Update a check-in owned by user_id. Returns False if it doesn't exist
+    (or, when if_rev is given, if it has been edited since that revision was read).
 
-    image_url given -> replace the image; remove_image -> clear it;
-    neither -> leave the stored image untouched.
+    image_url given -> replace the image (image_encrypted says whether the new one is ciphertext);
+    remove_image -> clear it; neither -> leave the stored image and its flag untouched.
     """
     if image_url is not None:
-        image_clause, image_params = ", image_url = %s", (image_url,)
+        image_clause, image_params = ", image_url = %s, image_encrypted = %s", (image_url, image_encrypted)
     elif remove_image:
-        image_clause, image_params = ", image_url = NULL", ()
+        image_clause, image_params = ", image_url = NULL, image_encrypted = FALSE", ()
     else:
         image_clause, image_params = "", ()
 
+    rev_clause, rev_params = (" AND rev = %s", (if_rev,)) if if_rev is not None else ("", ())
     with _cursor() as cursor:
         cursor.execute(
-            f"UPDATE checkins SET progress_note = %s, category = %s{image_clause} WHERE id = %s AND user_id = %s",
-            (note, category, *image_params, checkin_id, user_id),
+            f"UPDATE checkins SET progress_note = %s, note_encrypted = %s, category = %s{image_clause}, rev = rev + 1 WHERE id = %s AND user_id = %s{rev_clause}",
+            (note, note_encrypted, category, *image_params, checkin_id, user_id, *rev_params),
         )
         return cursor.rowcount > 0
 
@@ -381,6 +415,48 @@ def list_pulses(user_id, since_iso, limit=500):
             (user_id, since_iso, limit),
         )
         return [row[0] for row in cursor.fetchall()]
+
+
+# ---- encryption vault --------------------------------------------------------
+
+VAULT_COLUMNS = "kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key, version"
+
+
+def get_vault(user_id):
+    with _cursor(dict_rows=True) as cursor:
+        cursor.execute(f"SELECT {VAULT_COLUMNS} FROM vaults WHERE user_id = %s", (user_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+
+def create_vault(user_id, kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key):
+    """Store a user's first vault. Returns False if they already have one (never overwrites)."""
+    now = _now()
+    with _cursor() as cursor:
+        cursor.execute(
+            '''
+            INSERT INTO vaults (user_id, kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key, version, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, 1, %s, %s)
+            ON CONFLICT (user_id) DO NOTHING
+            ''',
+            (user_id, kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key, now, now),
+        )
+        return cursor.rowcount > 0
+
+
+def update_vault(user_id, expected_version, kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key):
+    """Replace a vault's wrapped keys if it is still at expected_version. Returns False otherwise."""
+    with _cursor() as cursor:
+        cursor.execute(
+            '''
+            UPDATE vaults
+            SET kdf_salt = %s, kdf_iterations = %s, wrapped_key = %s, recovery_wrapped_key = %s,
+                version = version + 1, updated_at = %s
+            WHERE user_id = %s AND version = %s
+            ''',
+            (kdf_salt, kdf_iterations, wrapped_key, recovery_wrapped_key, _now(), user_id, expected_version),
+        )
+        return cursor.rowcount > 0
 
 
 # ---- deadline / alerts ------------------------------------------------------

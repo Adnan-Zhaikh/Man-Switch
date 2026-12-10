@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from fakes import PNG, REAL_BOOTSTRAP_ADMIN, AppTestCase, main
+from fakes import REAL_BOOTSTRAP_ADMIN, AppTestCase, enc_blob, enc_note, main
 from auth import hash_password
 
 
@@ -32,12 +32,12 @@ class AdminAccessTests(AppTestCase):
     def test_admin_sees_metadata_but_never_other_peoples_entries(self):
         with self.client() as bob:
             self.register(bob, "bob")
-            bob.post("/checkin", data={"note": "my private secret"},
-                     files={"image": ("a.png", PNG, "image/png")})
+            bob.post("/checkin", data={"note": enc_note("my private secret")},
+                     files={"image": ("a.bin", enc_blob(), "application/octet-stream")})
         with self.client() as admin:
             self.make_admin(admin)
             raw = admin.get("/admin/api/overview").text
-            self.assertNotIn("my private secret", raw)
+            self.assertNotIn(enc_note("my private secret"), raw)
             self.assertNotIn("img-1", raw)
             row = next(u for u in admin.get("/admin/api/overview").json()["users"] if u["username"] == "bob")
             self.assertEqual((row["entries"], row["devices"]), (1, 0))
@@ -47,7 +47,7 @@ class AdminAccessTests(AppTestCase):
     def test_admin_has_a_separate_journal_of_their_own(self):
         with self.client() as admin:
             self.make_admin(admin)
-            admin.post("/checkin", data={"note": "admin diary", "category": "journal"})
+            admin.post("/checkin", data={"note": enc_note("admin diary"), "category": "journal"})
             self.assertEqual(len(admin.get("/history").json()), 1)
         with self.client() as bob:
             self.register(bob, "bob")
@@ -70,14 +70,15 @@ class AdminAccessTests(AppTestCase):
     def test_delete_user_removes_their_photos(self):
         with self.client() as bob:
             self.register(bob, "bob")
-            bob.post("/checkin", data={"note": "a"}, files={"image": ("a.png", PNG, "image/png")})
-            bob.post("/checkin", data={"note": "b"})
+            bob.post("/checkin", data={"note": enc_note("a")},
+                     files={"image": ("a.bin", enc_blob(), "application/octet-stream")})
+            bob.post("/checkin", data={"note": enc_note("b")})
             bob_id = 1
         with self.client() as admin:
             admin_id = self.make_admin(admin)
             res = admin.delete(f"/admin/api/users/{bob_id}")
             self.assertEqual((res.status_code, res.json()["images_removed"]), (200, 1))
-            self.assertEqual(self.store.deleted_images, ["journal/img-1.png"])
+            self.assertEqual(self.store.deleted_images, ["journal/img-1.bin"])
             self.assertNotIn(bob_id, self.store.users)
             self.assertEqual(admin.delete(f"/admin/api/users/{admin_id}").status_code, 400)
             self.assertEqual(admin.delete("/admin/api/users/999").status_code, 404)
