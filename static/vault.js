@@ -32,7 +32,8 @@
   const IV_BYTES = 12;
   const TAG_BYTES = 16;
   const MIN_PASSPHRASE_LENGTH = 12;
-  const KEY_TTL_MS = 12 * 60 * 60 * 1000; // matches the default session lifetime
+  const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // unlocked for this login only
+  const REMEMBER_TTL_MS = 90 * 24 * 60 * 60 * 1000; // "keep unlocked on this device"
   const IMAGE_MAGIC = [0x4d, 0x53, 0x45, 0x31]; // "MSE1"
   const AAD = {
     note: "man-switch:v1:note",
@@ -316,8 +317,9 @@
 
   // ---- keeping the unlocked key between page loads ------------------------
   // The data key is stored as a non-extractable CryptoKey in IndexedDB: scripts on this site
-  // can use it but nothing can read its bytes. It expires with the login session and is
-  // deleted on logout. Where IndexedDB isn't available the key lives in memory only.
+  // can use it but nothing can read its bytes. Unless the user chose to keep this device unlocked
+  // (the default, 90 days), it is deleted on logout. Lock always deletes it. Without IndexedDB the key
+  // lives in memory only.
 
   const memory = { rec: null };
 
@@ -348,8 +350,10 @@
   }
 
   const keystore = {
-    async save(userId, key, ttlMs) {
-      const rec = { userId, key, expires: Date.now() + (ttlMs || KEY_TTL_MS) };
+    async save(userId, key, opts) {
+      const remember = !!(opts && opts.remember);
+      const ttl = (opts && opts.ttlMs) || (remember ? REMEMBER_TTL_MS : SESSION_TTL_MS);
+      const rec = { userId, key, remember, expires: Date.now() + ttl };
       memory.rec = rec;
       try { await withStore("readwrite", (s) => s.put(rec, "dek")); } catch (e) { /* memory only */ }
     },
@@ -364,6 +368,15 @@
       }
       if (rec) await keystore.clear();
       return null;
+    },
+    /** Logout or an expired login: forget the key unless this device was set to stay unlocked. */
+    async endSession() {
+      let rec = memory.rec;
+      if (!rec) {
+        try { rec = await withStore("readonly", (s) => s.get("dek")); } catch (e) { rec = null; }
+      }
+      if (rec && rec.remember) return;
+      await keystore.clear();
     },
     async clear() {
       memory.rec = null;

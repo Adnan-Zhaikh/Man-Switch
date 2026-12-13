@@ -239,9 +239,21 @@ test("key store keeps the key in memory when IndexedDB isn't there, and honours 
   assert.equal(await V.keystore.load(7), key);
   assert.equal(await V.keystore.load(8), null, "another user must not get this key");
   assert.equal(await V.keystore.load(7), null, "and the mismatch clears it");
-  await V.keystore.save(7, key, -1);
+  await V.keystore.save(7, key, { ttlMs: -1 });
   assert.equal(await V.keystore.load(7), null, "expired keys are dropped");
   await V.keystore.save(7, key);
   await V.keystore.clear();
   assert.equal(await V.keystore.load(7), null);
+});
+
+test("logout forgets a session-only key but keeps a remembered one; Lock always wipes", async () => {
+  const { key } = await V.createVault(PASS, FAST);
+  await V.keystore.save(7, key, { remember: false });
+  await V.keystore.endSession();
+  assert.equal(await V.keystore.load(7), null);
+  await V.keystore.save(7, key, { remember: true });
+  await V.keystore.endSession();
+  assert.equal(await V.keystore.load(7), key, "remembered devices stay unlocked across logout");
+  await V.keystore.clear();
+  assert.equal(await V.keystore.load(7), null, "Lock wipes it regardless");
 });

@@ -832,7 +832,12 @@ function vaultForget(){
   IMG_CACHE.forEach(u=>URL.revokeObjectURL(u));IMG_CACHE.clear();
   MSVault.keystore.clear().catch(()=>{});
 }
-function vaultReset(){V.state="unknown";V.record=null;vaultForget();renderVaultStatus()}
+// Logout / expired login: drop what's in memory, and the stored key too unless this device stays unlocked.
+function vaultReset(){
+  V.state="unknown";V.record=null;V.key=null;FEED_TEXT.clear();
+  IMG_CACHE.forEach(u=>URL.revokeObjectURL(u));IMG_CACHE.clear();
+  MSVault.keystore.endSession().catch(()=>{});renderVaultStatus();
+}
 async function vaultLoad(force){
   if(!force&&V.state!=="unknown")return;
   const r=await apiFetch("/vault");
@@ -843,9 +848,9 @@ async function vaultLoad(force){
   if(!V.key)V.key=await MSVault.keystore.load(currentUser.id).catch(()=>null);
   V.state=V.key?"unlocked":"locked";
 }
-async function vaultUnlocked(key){
+async function vaultUnlocked(key,remember){
   V.key=key;V.state="unlocked";
-  await MSVault.keystore.save(currentUser.id,key);
+  await MSVault.keystore.save(currentUser.id,key,{remember:remember!==false});
   renderVaultStatus();
 }
 async function ensureKey(){
@@ -864,12 +869,13 @@ async function vaultPut(fields,acct){
 }
 
 const VFIELD=(id,label,extra="")=>`<label class="fl" for="${id}">${label}</label><input id="${id}" class="fi" type="password" autocomplete="off" ${extra}>`;
+const VREMEMBER=`<label class="vcheck"><input type="checkbox" id="vfRemember" checked> Keep my journal unlocked on this device</label><p class="vtext" style="margin:0 0 8px">You only enter the passphrase again on a new device, or after you press Lock.</p>`;
 const VACCT=`<label class="fl" for="vfAcct">Account password</label><input id="vfAcct" class="fi" type="password" autocomplete="current-password"><p class="vtext" style="margin-top:6px">Asked so nobody holding only a stolen login can change your key.</p>`;
 const VMODES={
-  setup:{title:"Encrypt your journal",submit:"Create key",cancel:"Not now",body:()=>`<p class="vtext">Your entries and photos are encrypted in this browser before they are saved, so nobody else can read them, including whoever runs this server. <b>If you lose both your passphrase and your recovery key, your journal cannot be recovered.</b></p>`+VFIELD("vfPass","Journal passphrase",'placeholder="At least 12 characters"')+VFIELD("vfPass2","Confirm passphrase")+`<p class="vtext" style="margin-top:8px">Use something different from your account password. A few unrelated words works well.</p>`},
-  unlock:{title:"Unlock your journal",submit:"Unlock",cancel:"Cancel",body:()=>`<p class="vtext">Enter your journal passphrase. It never leaves this device.</p>`+VFIELD("vfPass","Passphrase")+`<button type="button" class="vlink" id="vfForgot">Forgot your passphrase?</button>`},
-  recover:{title:"Use your recovery key",submit:"Reset passphrase",cancel:"Back",body:()=>`<label class="fl" for="vfRec">Recovery key</label><input id="vfRec" class="fi" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-...">`+VFIELD("vfNew","New passphrase",'placeholder="At least 12 characters"')+VFIELD("vfNew2","Confirm new passphrase")+VACCT},
-  change:{title:"Change passphrase",submit:"Change passphrase",cancel:"Cancel",body:()=>VFIELD("vfPass","Current passphrase")+VFIELD("vfNew","New passphrase",'placeholder="At least 12 characters"')+VFIELD("vfNew2","Confirm new passphrase")+VACCT},
+  setup:{title:"Encrypt your journal",submit:"Create key",cancel:"Not now",body:()=>`<p class="vtext">Your entries and photos are encrypted in this browser before they are saved, so nobody else can read them, including whoever runs this server. <b>If you lose both your passphrase and your recovery key, your journal cannot be recovered.</b></p>`+VFIELD("vfPass","Journal passphrase",'placeholder="At least 12 characters"')+VFIELD("vfPass2","Confirm passphrase")+`<p class="vtext" style="margin-top:8px">Use something different from your account password. A few unrelated words works well.</p>`+VREMEMBER},
+  unlock:{title:"Unlock your journal",submit:"Unlock",cancel:"Cancel",body:()=>`<p class="vtext">Enter your journal passphrase. It never leaves this device.</p>`+VFIELD("vfPass","Passphrase")+VREMEMBER+`<button type="button" class="vlink" id="vfForgot">Forgot your passphrase?</button>`},
+  recover:{title:"Use your recovery key",submit:"Reset passphrase",cancel:"Back",body:()=>`<label class="fl" for="vfRec">Recovery key</label><input id="vfRec" class="fi" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-...">`+VFIELD("vfNew","New passphrase",'placeholder="At least 12 characters"')+VFIELD("vfNew2","Confirm new passphrase")+VACCT+VREMEMBER},
+  change:{title:"Change passphrase",submit:"Change passphrase",cancel:"Cancel",body:()=>VFIELD("vfPass","Current passphrase")+VFIELD("vfNew","New passphrase",'placeholder="At least 12 characters"')+VFIELD("vfNew2","Confirm new passphrase")+VACCT+VREMEMBER},
   newrecovery:{title:"New recovery key",submit:"Continue",cancel:"Cancel",body:()=>`<p class="vtext">This replaces your old recovery key, which stops working.</p>`+VFIELD("vfPass","Journal passphrase")+VACCT},
   recovery:{title:"Save your recovery key",submit:"Finish",cancel:"Cancel",body:m=>`<p class="vtext">If you forget your passphrase, this key is the only way back in. It is shown once. Keep it somewhere safe, such as a password manager.</p><div class="vkey" id="vfKey">${esc(m.made.recoveryKey)}</div><div class="vrow"><button type="button" class="modal-btn" id="vfCopy">Copy</button><button type="button" class="modal-btn" id="vfDownload">Download</button></div><label class="vcheck"><input type="checkbox" id="vfSaved"> I have saved my recovery key</label>`}
 };
@@ -907,6 +913,7 @@ $("vForm").onsubmit=async e=>{
   e.preventDefault();
   const m=vModal;if(!m)return;
   const say=t=>{$("vMsg").textContent=t||""},val=id=>$(id)?$(id).value:"";
+  const remember=$("vfRemember")?$("vfRemember").checked:m.remember!==false;
   const needNew=()=>{const p=val("vfNew"),bad=MSVault.checkPassphrase(p);if(bad){say(bad);return null}if(p!==val("vfNew2")){say("The new passphrases don't match.");return null}if(!val("vfAcct")){say("Enter your account password.");return null}return p};
   $("vSubmit").disabled=true;
   try{
@@ -915,12 +922,12 @@ $("vForm").onsubmit=async e=>{
       if(bad)return say(bad);
       if(p!==val("vfPass2"))return say("The passphrases don't match.");
       say("Creating your key...");
-      m.made=await MSVault.createVault(p);m.kind="create";
+      m.made=await MSVault.createVault(p);m.kind="create";m.remember=remember;
       renderVaultModal("recovery");
     }else if(m.mode==="unlock"){
       say("Unlocking...");
       const key=await MSVault.unlockWithPassphrase(V.record,val("vfPass"));
-      await vaultUnlocked(key);closeVaultModal(key);
+      await vaultUnlocked(key,remember);closeVaultModal(key);
     }else if(m.mode==="recover"){
       const np=needNew();if(!np)return;
       say("Checking your recovery key...");
@@ -929,7 +936,7 @@ $("vForm").onsubmit=async e=>{
       say("Saving...");
       await vaultPut({...next,recovery_wrapped_key:V.record.recovery_wrapped_key},val("vfAcct"));
       const key=await MSVault.unlockWithPassphrase(V.record,np);
-      await vaultUnlocked(key);closeVaultModal(key);
+      await vaultUnlocked(key,remember);closeVaultModal(key);
     }else if(m.mode==="change"){
       const np=needNew();if(!np)return;
       say("Checking your passphrase...");
@@ -938,7 +945,7 @@ $("vForm").onsubmit=async e=>{
       say("Saving...");
       await vaultPut({...next,recovery_wrapped_key:V.record.recovery_wrapped_key},val("vfAcct"));
       const key=await MSVault.unlockWithPassphrase(V.record,np);
-      await vaultUnlocked(key);closeVaultModal(key);
+      await vaultUnlocked(key,remember);closeVaultModal(key);
     }else if(m.mode==="newrecovery"){
       if(!val("vfAcct"))return say("Enter your account password.");
       say("Checking your passphrase...");
@@ -955,7 +962,7 @@ $("vForm").onsubmit=async e=>{
         if(r.status===409){await vaultLoad(true);renderVaultModal("unlock");return say("Encryption was already set up from another device. Enter that passphrase.")}
         if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Couldn't save your key");
         V.record=j.vault;
-        await vaultUnlocked(m.made.key);closeVaultModal(m.made.key);
+        await vaultUnlocked(m.made.key,m.remember);closeVaultModal(m.made.key);
       }else{
         const v=V.record;
         await vaultPut({kdf_salt:v.kdf_salt,kdf_iterations:v.kdf_iterations,wrapped_key:v.wrapped_key,recovery_wrapped_key:m.made.recovery_wrapped_key},m.acct);
